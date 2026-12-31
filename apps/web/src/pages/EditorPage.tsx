@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, BookPlus, Check, CheckCircle2, History, Lock, Pencil, Play, ShieldAlert, Trash2 } from 'lucide-react';
@@ -33,6 +33,111 @@ const FLAG_LABELS: Record<QAFlag['flagType'], string> = {
   untranslated: 'Chưa dịch',
 };
 
+function isCaretAtVisualEdge(el: HTMLTextAreaElement, edge: 'top' | 'bottom'): boolean {
+  if (el.selectionStart !== el.selectionEnd) return false;
+  if (edge === 'top' && el.selectionStart === 0) return true;
+  if (edge === 'bottom' && el.selectionStart === el.value.length) return true;
+
+  const style = window.getComputedStyle(el);
+  const lineHeight = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.625;
+  if (el.scrollHeight <= lineHeight * 1.6) return true;
+
+  const mirror = document.createElement('div');
+  mirror.style.position = 'fixed';
+  mirror.style.visibility = 'hidden';
+  mirror.style.pointerEvents = 'none';
+  mirror.style.top = '-9999px';
+  mirror.style.left = '-9999px';
+  mirror.style.whiteSpace = 'pre-wrap';
+  mirror.style.overflowWrap = 'break-word';
+  mirror.style.wordBreak = 'break-word';
+  mirror.style.boxSizing = 'border-box';
+  mirror.style.width = `${el.clientWidth}px`;
+  mirror.style.font = style.font;
+  mirror.style.lineHeight = style.lineHeight;
+  mirror.style.letterSpacing = style.letterSpacing;
+  mirror.style.padding = style.padding;
+
+  const marker = document.createElement('span');
+  marker.textContent = '\u200b';
+
+  mirror.appendChild(document.createTextNode(el.value.slice(0, el.selectionStart)));
+  mirror.appendChild(marker);
+  mirror.appendChild(document.createTextNode(el.value.slice(el.selectionStart)));
+  document.body.appendChild(mirror);
+
+  const markerTop = marker.offsetTop;
+  const totalHeight = mirror.scrollHeight;
+  mirror.remove();
+
+  return edge === 'top' ? markerTop < lineHeight * 0.5 : markerTop >= totalHeight - lineHeight * 1.5;
+}
+
+interface InlineParagraphEditorProps {
+  value: string;
+  fontSize: number;
+  placeholder: string;
+  registerRef: (el: HTMLTextAreaElement | null) => void;
+  onFocus: () => void;
+  onChange: (value: string) => void;
+  onBlur: () => void;
+  onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+}
+
+function InlineParagraphEditor({
+  value,
+  fontSize,
+  placeholder,
+  registerRef,
+  onFocus,
+  onChange,
+  onBlur,
+  onKeyDown,
+}: InlineParagraphEditorProps) {
+  const innerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const syncHeight = useCallback(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(28, el.scrollHeight)}px`;
+  }, []);
+
+  useLayoutEffect(() => {
+    syncHeight();
+  }, [value, fontSize, syncHeight]);
+
+  useEffect(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      syncHeight();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [syncHeight]);
+
+  return (
+    <textarea
+      ref={(el) => {
+        innerRef.current = el;
+        registerRef(el);
+      }}
+      rows={1}
+      spellCheck={false}
+      className="editor-inline-textarea"
+      style={{ fontSize: `${fontSize}px` }}
+      value={value}
+      placeholder={placeholder}
+      onClick={(e) => e.stopPropagation()}
+      onFocus={onFocus}
+      onChange={(e) => onChange(e.target.value)}
+      onBlur={onBlur}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
+
 export function EditorPage() {
   const { projectId, chapterId } = useParams<{ projectId: string; chapterId: string }>();
   const navigate = useNavigate();
@@ -43,8 +148,7 @@ export function EditorPage() {
   const editorFontSize = useUiStore((s) => s.editorFontSize);
 
   const [activeIndex, setActiveIndex] = useState(0);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftText, setDraftText] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [drawerTab, setDrawerTab] = useState<'bible' | 'history'>('bible');
@@ -74,7 +178,24 @@ export function EditorPage() {
     status: BibleStatus;
   }>({ speakerSelf: '', listenerAddress: '', contextNote: '', status: 'pending' });
   const [toast, setToast] = useState('');
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftsRef = useRef<Record<string, string>>({});
+  const timersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const textareaRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map());
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  useEffect(() => {
+    draftsRef.current = {};
+    setDrafts({});
+    Object.values(timersRef.current).forEach(clearTimeout);
+    timersRef.current = {};
+  }, [chapterId]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(timersRef.current).forEach(clearTimeout);
+      timersRef.current = {};
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -122,20 +243,39 @@ export function EditorPage() {
         body: JSON.stringify({ translatedText: text }),
       }),
     onMutate: () => setSaveState('saving'),
-    onSuccess: () => {
+    onSuccess: (data, variables) => {
+      queryClient.setQueryData<ChapterDetailResponse>(['chapter', chapterId], (prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          paragraphs: prev.paragraphs.map((p) => (p.id === data.paragraph.id ? data.paragraph : p)),
+        };
+      });
+      if (draftsRef.current[variables.id] === variables.text) {
+        delete draftsRef.current[variables.id];
+      }
+      setDrafts((prev) => {
+        if (prev[variables.id] !== variables.text) return prev;
+        const next = { ...prev };
+        delete next[variables.id];
+        return next;
+      });
       setSaveState('saved');
       void queryClient.invalidateQueries({ queryKey: ['chapter', chapterId] });
-      void queryClient.invalidateQueries({ queryKey: ['history', activeParagraph?.id] });
+      void queryClient.invalidateQueries({ queryKey: ['history', variables.id] });
     },
     onError: () => setSaveState('error'),
   });
 
   const flushDraft = useCallback(
-    (id: string, text: string) => {
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-        debounceRef.current = null;
+    (id: string) => {
+      const timer = timersRef.current[id];
+      if (timer) {
+        clearTimeout(timer);
+        delete timersRef.current[id];
       }
+      const text = draftsRef.current[id];
+      if (text === undefined) return;
       const orig = paragraphs.find((p) => p.id === id);
       if (orig && text !== orig.translatedText) {
         saveParagraphMutation.mutate({ id, text });
@@ -144,11 +284,29 @@ export function EditorPage() {
     [paragraphs, saveParagraphMutation],
   );
 
+  const cancelDraft = useCallback((id: string) => {
+    const timer = timersRef.current[id];
+    if (timer) {
+      clearTimeout(timer);
+      delete timersRef.current[id];
+    }
+    delete draftsRef.current[id];
+    setDrafts((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
+
   const scheduleSave = (id: string, text: string) => {
-    setDraftText(text);
+    draftsRef.current[id] = text;
+    setDrafts((prev) => ({ ...prev, [id]: text }));
     setSaveState('saving');
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
+    const prevTimer = timersRef.current[id];
+    if (prevTimer) clearTimeout(prevTimer);
+    timersRef.current[id] = setTimeout(() => {
+      delete timersRef.current[id];
       saveParagraphMutation.mutate({ id, text });
     }, 600);
   };
@@ -316,6 +474,26 @@ export function EditorPage() {
     setSyncOpen(true);
   }, []);
 
+  const moveToParagraph = useCallback(
+    (nextIdx: number, focusTextarea: boolean, caretEdge: 'start' | 'end' = 'start') => {
+      if (visibleParagraphs.length === 0) return;
+      const clamped = Math.max(0, Math.min(visibleParagraphs.length - 1, nextIdx));
+      const target = visibleParagraphs[clamped];
+      if (!target) return;
+      setActiveIndex(clamped);
+      rowRefs.current.get(target.id)?.scrollIntoView({ block: 'nearest' });
+      if (focusTextarea) {
+        const ta = textareaRefs.current.get(target.id);
+        if (ta) {
+          ta.focus();
+          const pos = caretEdge === 'end' ? ta.value.length : 0;
+          ta.setSelectionRange(pos, pos);
+        }
+      }
+    },
+    [visibleParagraphs],
+  );
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = document.activeElement?.tagName ?? '';
@@ -331,13 +509,29 @@ export function EditorPage() {
         approveMutation.mutate();
         return;
       }
+      if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        const isParagraphTa = Boolean(
+          document.activeElement?.classList.contains('editor-inline-textarea'),
+        );
+        if (isParagraphTa && activeParagraph) {
+          flushDraft(activeParagraph.id);
+        }
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        moveToParagraph(
+          activeIndex + delta,
+          isParagraphTa,
+          e.key === 'ArrowDown' ? 'start' : 'end',
+        );
+        return;
+      }
       if (e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         for (let i = 1; i <= visibleParagraphs.length; i++) {
           const nextIdx = (activeIndex + i) % Math.max(1, visibleParagraphs.length);
           const candidate = visibleParagraphs[nextIdx];
           if (candidate && qaFlags.some((f) => f.paragraphId === candidate.id && !f.resolved)) {
-            setActiveIndex(nextIdx);
+            moveToParagraph(nextIdx, false);
             return;
           }
         }
@@ -349,19 +543,21 @@ export function EditorPage() {
         return;
       }
       if (typing) return;
-      if (e.key.toLowerCase() === 'j') {
-        setActiveIndex((i) => Math.min(visibleParagraphs.length - 1, i + 1));
-      } else if (e.key.toLowerCase() === 'k') {
-        setActiveIndex((i) => Math.max(0, i - 1));
+      const noMods = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+      if ((noMods && e.key === 'ArrowDown') || e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        moveToParagraph(activeIndex + 1, false);
+      } else if ((noMods && e.key === 'ArrowUp') || e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        moveToParagraph(activeIndex - 1, false);
       } else if (e.key.toLowerCase() === 'e' && activeParagraph) {
         e.preventDefault();
-        setEditingId(activeParagraph.id);
-        setDraftText(activeParagraph.translatedText);
+        textareaRefs.current.get(activeParagraph.id)?.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeIndex, activeParagraph, approveMutation, openSyncModal, qaFlags, showToast, visibleParagraphs]);
+  }, [activeIndex, activeParagraph, approveMutation, flushDraft, moveToParagraph, openSyncModal, qaFlags, showToast, visibleParagraphs]);
 
   if (detailQuery.isLoading) {
     return <div className="p-8 text-[var(--text-secondary)]">Đang tải bàn biên tập...</div>;
@@ -471,6 +667,13 @@ export function EditorPage() {
               return (
                 <div
                   key={p.id}
+                  ref={(el) => {
+                    if (el) {
+                      rowRefs.current.set(p.id, el);
+                    } else {
+                      rowRefs.current.delete(p.id);
+                    }
+                  }}
                   onClick={() => setActiveIndex(idx)}
                   className={`grid grid-cols-1 md:grid-cols-2 gap-5 px-4 py-4 border-b border-[var(--border)] border-l-[3px] ${borderClass} ${
                     idx === activeIndex ? 'bg-[var(--bg-subtle)]' : 'bg-[var(--bg-surface)]'
@@ -480,42 +683,49 @@ export function EditorPage() {
                     {p.sourceText}
                   </div>
                   <div>
-                    {editingId === p.id ? (
-                      <textarea
-                        autoFocus
-                        className="textarea font-editorial leading-relaxed min-h-[96px]"
-                        style={{ fontSize: `${editorFontSize}px` }}
-                        value={draftText}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => scheduleSave(p.id, e.target.value)}
-                        onBlur={() => {
-                          flushDraft(p.id, draftText);
-                          setEditingId(null);
-                        }}
-                        onKeyDown={(e) => {
-                          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                    <InlineParagraphEditor
+                      value={drafts[p.id] ?? p.translatedText}
+                      fontSize={editorFontSize}
+                      placeholder="(Chưa có bản dịch)"
+                      registerRef={(el) => {
+                        if (el) {
+                          textareaRefs.current.set(p.id, el);
+                        } else {
+                          textareaRefs.current.delete(p.id);
+                        }
+                      }}
+                      onFocus={() => setActiveIndex(idx)}
+                      onChange={(val) => scheduleSave(p.id, val)}
+                      onBlur={() => flushDraft(p.id)}
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                          e.preventDefault();
+                          flushDraft(p.id);
+                          e.currentTarget.blur();
+                        } else if (e.key === 'Escape') {
+                          cancelDraft(p.id);
+                          e.currentTarget.blur();
+                        } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+                          if (
+                            e.key === 'ArrowDown' &&
+                            idx < visibleParagraphs.length - 1 &&
+                            isCaretAtVisualEdge(e.currentTarget, 'bottom')
+                          ) {
                             e.preventDefault();
-                            flushDraft(p.id, draftText);
-                            setEditingId(null);
-                          } else if (e.key === 'Escape') {
-                            setEditingId(null);
+                            flushDraft(p.id);
+                            moveToParagraph(idx + 1, true, 'start');
+                          } else if (
+                            e.key === 'ArrowUp' &&
+                            idx > 0 &&
+                            isCaretAtVisualEdge(e.currentTarget, 'top')
+                          ) {
+                            e.preventDefault();
+                            flushDraft(p.id);
+                            moveToParagraph(idx - 1, true, 'end');
                           }
-                        }}
-                      />
-                    ) : (
-                      <div
-                        className="font-editorial whitespace-pre-wrap leading-relaxed min-h-[28px] cursor-text"
-                        style={{ fontSize: `${editorFontSize}px` }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setActiveIndex(idx);
-                          setEditingId(p.id);
-                          setDraftText(p.translatedText);
-                        }}
-                      >
-                        {p.translatedText || <span className="text-[var(--text-secondary)] italic">(Chưa có bản dịch)</span>}
-                      </div>
-                    )}
+                        }
+                      }}
+                    />
                   </div>
 
                   <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 -mt-2">

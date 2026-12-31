@@ -101,7 +101,8 @@ Tối ưu cho trải nghiệm **đọc và biên tập văn học dài giờ** t
 
 | Phím tắt | Hành động |
 |---|---|
-| `J` / `K` | Chuyển tới đoạn tiếp theo / trước đó (khi không focus ô nhập text) |
+| `↓` / `↑` hoặc `J` / `K` | Chuyển tới đoạn tiếp theo / trước đó (tự cuộn vào tầm nhìn). Khi đang gõ, `↓` / `↑` ở biên dòng cuối / đầu tự nhảy sang ô dịch kế tiếp / trước đó |
+| `Alt+↓` / `Alt+↑` | Nhảy tức thì sang đoạn tiếp theo / trước đó từ bất kỳ dòng nào (giữ nguyên focus nếu đang gõ) |
 | `E` hoặc `Enter` | Bắt đầu sửa đoạn đang chọn |
 | `Escape` | Thoát ô nhập text / đóng drawer & popover |
 | `Ctrl+S` | Lưu ngay đoạn đang sửa (flush debounce) |

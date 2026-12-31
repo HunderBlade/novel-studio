@@ -134,6 +134,27 @@ body {
   border-color: var(--accent);
 }
 
+.editor-inline-textarea {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-serif);
+  line-height: 1.625;
+  resize: none;
+  overflow: hidden;
+  caret-color: var(--accent);
+}
+
+.editor-inline-textarea::placeholder {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
 .card {
   background: var(--bg-surface);
   border: 1px solid var(--border);
