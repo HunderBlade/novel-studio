@@ -1,0 +1,17 @@
+{
+  "name": "novel-studio",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @novel-studio/server --filter @novel-studio/web dev",
+    "build": "pnpm --filter @novel-studio/shared build && pnpm --filter @novel-studio/server build && pnpm --filter @novel-studio/web build",
+    "typecheck": "pnpm --filter @novel-studio/shared typecheck && pnpm --filter @novel-studio/server typecheck && pnpm --filter @novel-studio/web typecheck",
+    "test": "pnpm --filter @novel-studio/shared test && pnpm --filter @novel-studio/server test",
+    "start": "node apps/server/dist/index.js"
+  }
+}

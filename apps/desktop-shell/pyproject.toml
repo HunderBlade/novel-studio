@@ -1,0 +1,14 @@
+[project]
+name = "novel-studio-desktop"
+version = "0.1.0"
+description = "Native Windows Edge WebView2 desktop shell for novel-studio"
+requires-python = ">=3.11"
+dependencies = [
+    "pywebview>=6.2.1",
+    "pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+build = [
+    "pyinstaller>=6.0.0",
+]

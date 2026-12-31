@@ -1,0 +1,17 @@
+node_modules/
+dist/
+build/
+data/
+*.db
+*.db-wal
+*.db-shm
+.env*
+tmp/
+.vite/
+coverage/
+*.log
+apps/desktop-shell/.venv/
+__pycache__/
+*.pyc
+.impeccable/
+

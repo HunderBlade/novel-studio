@@ -1,0 +1,17 @@
+{
+  "name": "novel-studio",
+  "short_name": "novel-studio",
+  "description": "Ứng dụng dịch truyện dài kỳ local-first với Book Bible và Pipeline 4 bước.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F4F5F7",
+  "theme_color": "#9A3412",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
